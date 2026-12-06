@@ -337,6 +337,19 @@ input[type=range]::-moz-range-thumb{
 .analizador i{width:4px;background:var(--verde);opacity:.85;border-radius:1px;
   height:3px;transition:height .12s ease}
 @media(max-width:600px){.analizador{display:none}.vol-zona{display:none}}
+.lf-aviso{background:#2a1a0a;border:1px solid #6b4a1f;color:#e6c78a;padding:10px 14px;border-radius:8px;margin:0 0 14px;font-size:13px}
+.wr-tit{font-size:30px;letter-spacing:2px;margin:6px 0 14px}
+.wr-fila{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid #222}
+.wr-fila b{display:block;font-size:14px}.wr-fila span:not(.wr-n){display:block;font-size:12px;color:#9a978f}
+.wr-fila i{font-style:normal;color:#9a978f;font-size:12px}
+.wr-n{width:22px;color:#d51007;font-weight:700}
+.wr-barra{height:6px;background:#222;border-radius:3px;margin-top:6px;overflow:hidden}.wr-barra u{display:block;height:100%;background:#d51007}
+.wr-meses{display:flex;align-items:flex-end;gap:6px;height:120px;margin-top:8px}
+.wr-meses div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;text-align:center}
+.wr-meses u{display:block;background:#d51007;border-radius:3px 3px 0 0;min-height:4px}
+.wr-meses span{font-size:10px;color:#9a978f;margin-top:4px}
+.wr-hito{background:#141416;border:1px solid #222;border-radius:10px;padding:14px}
+.wr-hito span{font-size:11px;letter-spacing:1px;color:#d51007}.wr-hito b{display:block;font-size:16px;margin:6px 0 2px}.wr-hito em{font-style:normal;color:#9a978f;font-size:12px}
 </style>
 
 <script data-goatcounter="https://kinoluiggi.goatcounter.com/count"
@@ -420,10 +433,12 @@ input[type=range]::-moz-range-thumb{
     <button class="chip" data-lf="ia" onclick="mostrarLF('ia')">PLAYLIST IA</button>
     <button class="chip" data-lf="isla" onclick="mostrarLF('isla')">ISLA DESIERTA</button>
     <button class="chip" data-lf="retro" onclick="mostrarLF('retro')">RETROVISOR</button>
+    <button class="chip" data-lf="wrapped" onclick="mostrarLF('wrapped')">WRAPPED</button>
   </nav>
 
   <!-- DASHBOARD -->
   <div class="lf-panel activo" id="lf-p-dashboard">
+    <div id="lf-aviso" class="lf-aviso" style="display:none"></div>
     <div class="lf-stats" id="lf-stats"></div>
     <div class="lf-cols">
       <div><h3 class="lf-h">ESCUCHADO RECIENTEMENTE</h3><div id="lf-recientes"></div></div>
@@ -490,6 +505,16 @@ input[type=range]::-moz-range-thumb{
   <div class="lf-panel" id="lf-p-retro">
     <p class="lf-intro" id="retro-intro">Hoy, pero hace años: qué sonaba este mismo día en ediciones anteriores.</p>
     <div id="retro-lista"><div class="lf-cargando">Cargando…</div></div>
+  </div>
+
+  <!-- WRAPPED -->
+  <div class="lf-panel" id="lf-p-wrapped">
+    <p class="lf-intro">Tu resumen de escucha, al estilo Wrapped, calculado con tu propio historial.</p>
+    <div class="lf-fila-ctrl">
+      <select class="selector" id="wr-anio" onchange="generarWrapped()"></select>
+      <button class="btn-azar" id="wr-card" style="display:none" onclick="descargarTarjetaWrapped()">⬇ TARJETA PNG</button>
+    </div>
+    <div id="wr-salida"><div class="lf-cargando">Cargando…</div></div>
   </div>
 </div>
 
@@ -2414,12 +2439,6 @@ async function abrirVinilo(id){
 
 /* ====================== LAST.FM ====================== */
 /* ====================== LAST.FM: 6 módulos ====================== */
-async function lfm(metodo, extra){
-  const qs = `method=${metodo}&user=${CONFIG.LASTFM_USER}&api_key=${CONFIG.LASTFM_KEY}` +
-             `&format=json${extra||''}`;
-  const r = await fetch(`https://ws.audioscrobbler.com/2.0/?${qs}`);
-  return r.json();
-}
 function imgLF(obj){
   const arr = obj && obj.image;
   if(!Array.isArray(arr) || !arr.length) return null;
@@ -2515,48 +2534,83 @@ function mostrarLF(cual){
   else if(cual === 'kinoplayer') cargarKinoPlayer();
   else if(cual === 'isla') cargarIsla();
   else if(cual === 'retro') cargarRetrovisor();
+  else if(cual === 'wrapped') cargarWrapped();
 }
+
+/* ---------- helpers de datos: tu propia base (Worker + D1) ---------- */
+const LF_META = 100800;            // scrobbles totales aprox. en Last.fm (para avisar de datos parciales)
+const MESES_ES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+function escLF(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function offSeg(){ return -new Date().getTimezoneOffset() * 60; }
+async function lfq(q, params){
+  if(!CONFIG.SCROBBLE_WORKER) throw new Error('Worker no configurado');
+  const u = new URL(CONFIG.SCROBBLE_WORKER);
+  u.searchParams.set('q', q);
+  Object.entries(params || {}).forEach(([k, v]) => u.searchParams.set(k, v));
+  const r = await fetch(u);
+  const d = await r.json();
+  if(d && d.error) throw new Error(d.error);
+  return d;
+}
+function rangoPeriodo(per){
+  const ahora = Math.floor(Date.now() / 1000);
+  const dias = {'7day': 7, '1month': 30, '3month': 90, '6month': 182, '12month': 365}[per];
+  return {from: dias ? ahora - dias * 86400 : 0, to: ahora + 86400};
+}
+function horaLF(ts){ return new Date(ts * 1000).toLocaleTimeString('es-MX', {hour: '2-digit', minute: '2-digit'}); }
+function fechaLF(ts){ const d = new Date(ts * 1000); return d.getDate() + ' ' + MESES_ES[d.getMonth()] + ' ' + d.getFullYear(); }
+function msgErrorLF(e){
+  return '<div class="lf-vacio">No se pudo leer tu historial (' + escLF(e && e.message || e) + ').<br>Revisa que el Worker esté desplegado.</div>';
+}
+async function pintarAvisoParcial(){
+  const el = $('lf-aviso'); if(!el) return;
+  try{
+    const s = await lfq('stats', {off: offSeg()});
+    if(s.total < LF_META * 0.97){
+      el.style.display = 'block';
+      el.innerHTML = 'Historial en proceso de importación: <b>' + Number(s.total).toLocaleString() +
+        '</b> de ~' + LF_META.toLocaleString() + ' escuchas. Los números crecerán al completarse.';
+    }else el.style.display = 'none';
+  }catch(_){}
+}
+/* pistas {artist, track, plays?} → items y lista reproducible */
+function aPistasLF(filas){ return filas.map((t, i) => pistaLF(t.artist, t.track, i + 1)); }
 
 /* ---------- 1. DASHBOARD ---------- */
 let lfDashCargado = false;
 async function cargarDashboard(){
   if(lfDashCargado) return;
   lfDashCargado = true;
+  pintarAvisoParcial();
   try{
-    const [info, rec, top, loved] = await Promise.all([
-      lfm('user.getinfo'),
-      lfm('user.getrecenttracks', '&limit=12&extended=1'),
-      lfm('user.gettopalbums', '&period=1month&limit=12'),
-      lfm('user.getlovedtracks', '&limit=12')
+    const mes = rangoPeriodo('1month');
+    const [s, rec, top, loved] = await Promise.all([
+      lfq('stats', {off: offSeg()}),
+      lfq('recent', {limit: 12}),
+      lfq('top', {type: 'albums', from: mes.from, to: mes.to, limit: 12}),
+      lfq('loved', {limit: 12})
     ]);
-    const u = info.user || {};
     $('lf-stats').innerHTML = [
-      [Number(u.playcount || 0).toLocaleString(), 'scrobbles'],
-      [Number(u.artist_count || 0).toLocaleString(), 'artistas'],
-      [Number(u.track_count || 0).toLocaleString(), 'canciones'],
-      [(u.registered && u.registered.unixtime) ?
-        new Date(u.registered.unixtime * 1000).getFullYear() : '—', 'desde']
+      [Number(s.total || 0).toLocaleString(), 'escuchas'],
+      [Number(s.artistas || 0).toLocaleString(), 'artistas'],
+      [Number(s.canciones || 0).toLocaleString(), 'canciones'],
+      [s.primero ? new Date(s.primero * 1000).getFullYear() : '—', 'desde']
     ].map(([n, l]) => `<div class="lf-stat"><b>${n}</b><span>${l}</span></div>`).join('');
 
-    const recTracks = (rec.recenttracks || {}).track || [];
     pintarListaLF('lf-recientes',
-      recTracks.map(t => ({img: imgLF(t), t1: t.name, t2: nombreArtista(t),
-        extra: (t['@attr'] && t['@attr'].nowplaying) ? '▶ AHORA' : ''})),
-      recTracks.map((t, i) => pistaLF(nombreArtista(t), t.name, i + 1)),
-      'Escuchado recientemente');
-
-    const topAlbums = (top.topalbums || {}).album || [];
+      rec.map(t => ({img: null, t1: escLF(t.track), t2: escLF(t.artist), extra: horaLF(t.ts)})),
+      aPistasLF(rec), 'Escuchado recientemente');
     pintarListaLF('lf-top',
-      topAlbums.map(a => ({img: imgLF(a), t1: a.name, t2: (a.artist ? a.artist.name : ''),
-        extra: a.playcount + ' esc.'})));
-
-    const lovedTracks = (loved.lovedtracks || {}).track || [];
-    pintarListaLF('lf-loved',
-      lovedTracks.map(t => ({img: imgLF(t), t1: t.name, t2: (t.artist ? t.artist.name : ''), extra: '❤'})),
-      lovedTracks.map((t, i) => pistaLF(t.artist ? t.artist.name : '', t.name, i + 1)),
-      'Favoritas ❤');
+      top.map(a => ({img: null, t1: escLF(a.album), t2: escLF(a.artist), extra: a.plays + ' esc.'})));
+    if(!loved.length){
+      $('lf-loved').innerHTML = '<div class="lf-vacio">Aún sin favoritas importadas.</div>';
+    }else{
+      pintarListaLF('lf-loved',
+        loved.map(t => ({img: null, t1: escLF(t.track), t2: escLF(t.artist), extra: '❤'})),
+        aPistasLF(loved), 'Favoritas ❤');
+    }
   }catch(e){
-    $('lf-recientes').innerHTML = '<div class="lf-vacio">Error cargando Last.fm</div>';
+    $('lf-recientes').innerHTML = msgErrorLF(e);
     lfDashCargado = false;
   }
 }
@@ -2576,6 +2630,16 @@ function pintarListaLF(id, items, tracksLF, tituloLista){
     c.appendChild(d);
   });
 }
+/* fila estándar de pista */
+function filaTrackLF(num, t, extra, onclick){
+  const d = document.createElement('div');
+  d.className = 'lf-track';
+  d.innerHTML = `<span class="lf-num">${num}</span><div class="lf-ph"></div>
+    <div class="lf-txt"><b>${escLF(t.track)}</b><span>${escLF(t.artist)}</span></div>
+    <i>${extra || ''}</i>`;
+  d.onclick = onclick;
+  return d;
+}
 
 /* ---------- 2. KINOPLAYER ---------- */
 let kpModoActual = 'top';
@@ -2591,30 +2655,21 @@ async function cargarKinoPlayer(){
   try{
     let tracks;
     if(kpModoActual === 'top'){
-      const data = await lfm('user.gettoptracks', `&period=${$('kp-periodo').value}&limit=60`);
-      tracks = (data.toptracks || {}).track || [];
+      const r = rangoPeriodo($('kp-periodo').value);
+      tracks = await lfq('top', {type: 'tracks', from: r.from, to: r.to, limit: 60});
     }else{
-      const data = await lfm('user.getlovedtracks', '&limit=60');
-      tracks = (data.lovedtracks || {}).track || [];
+      tracks = await lfq('loved', {limit: 60});
     }
-    if(!tracks.length){ el.innerHTML = '<div class="lf-vacio">Sin resultados</div>'; return; }
-    const listaLF = tracks.map((t, i) => pistaLF(nombreArtista(t), t.name, i + 1));
+    if(!tracks.length){
+      el.innerHTML = '<div class="lf-vacio">' + (kpModoActual === 'loved' ? 'Aún sin favoritas importadas.' : 'Sin resultados') + '</div>';
+      return;
+    }
+    const listaLF = aPistasLF(tracks);
     el.innerHTML = '';
-    tracks.forEach((t, i) => {
-      const img = imgLF(t);
-      const d = document.createElement('div');
-      d.className = 'lf-track';
-      d.innerHTML = `<span class="lf-num">${i + 1}</span>
-        ${img ? `<img src="${img}" alt="">` : '<div class="lf-ph"></div>'}
-        <div class="lf-txt"><b>${t.name}</b><span>${nombreArtista(t)}</span></div>
-        <i>${t.playcount ? t.playcount + '×' : (kpModoActual === 'loved' ? '❤' : '')}</i>`;
-      d.onclick = () => abrirListaLF(
-        kpModoActual === 'top' ? 'KinoPlayer · top tracks' : 'KinoPlayer · favoritas', listaLF, i);
-      el.appendChild(d);
-    });
-  }catch(e){
-    el.innerHTML = '<div class="lf-vacio">Error cargando Last.fm</div>';
-  }
+    tracks.forEach((t, i) => el.appendChild(filaTrackLF(i + 1, t,
+      t.plays ? t.plays + '×' : (kpModoActual === 'loved' ? '❤' : ''),
+      () => abrirListaLF(kpModoActual === 'top' ? 'KinoPlayer · top tracks' : 'KinoPlayer · favoritas', listaLF, i))));
+  }catch(e){ el.innerHTML = msgErrorLF(e); }
 }
 
 /* ---------- 3. MÁQUINA DEL TIEMPO ---------- */
@@ -2628,39 +2683,24 @@ async function viajarEnElTiempo(){
   el.innerHTML = '<div class="lf-cargando">Viajando…</div>';
   $('tm-stats').style.display = 'none';
   try{
-    const data = await lfm('user.getrecenttracks', `&from=${from}&to=${to}&limit=200&extended=1`);
-    const rt = data.recenttracks || {};
-    let tracks = Array.isArray(rt.track) ? rt.track : (rt.track ? [rt.track] : []);
-    tracks = tracks.filter(t => t.date);
+    const tracks = await lfq('range', {from, to, limit: 500});
     if(!tracks.length){
-      el.innerHTML = '<div class="lf-vacio">🌌 Sin scrobbles ese día. Prueba otra fecha.</div>';
+      el.innerHTML = '<div class="lf-vacio">🌌 Sin escuchas registradas ese día. Prueba otra fecha.' +
+        '<br><small>Tu historial se está importando; los años antiguos pueden tardar en aparecer.</small></div>';
       return;
     }
-    const total = (rt['@attr'] && rt['@attr'].total) || tracks.length;
     const primero = tracks[tracks.length - 1], ultimo = tracks[0];
     $('tm-stats').innerHTML = [
-      [total, 'canciones ese día'],
-      [primero.name, 'primera · ' + nombreArtista(primero)],
-      [ultimo.name, 'última · ' + nombreArtista(ultimo)]
+      [tracks.length, 'canciones ese día'],
+      [escLF(primero.track), 'primera · ' + escLF(primero.artist)],
+      [escLF(ultimo.track), 'última · ' + escLF(ultimo.artist)]
     ].map(([n, l]) => `<div class="lf-stat"><b style="font-size:13px">${n}</b><span>${l}</span></div>`).join('');
     $('tm-stats').style.display = 'grid';
-    const listaLF = tracks.map((t, i) => pistaLF(nombreArtista(t), t.name, i + 1));
+    const listaLF = aPistasLF(tracks);
     el.innerHTML = '';
-    tracks.forEach((t, i) => {
-      const hora = (t.date && t.date['#text']) ? t.date['#text'].split(', ')[1] : '';
-      const img = imgLF(t);
-      const d2 = document.createElement('div');
-      d2.className = 'lf-track';
-      d2.innerHTML = `<span class="lf-num">${hora || ''}</span>
-        ${img ? `<img src="${img}" alt="">` : '<div class="lf-ph"></div>'}
-        <div class="lf-txt"><b>${t.name}</b><span>${nombreArtista(t)}</span></div>
-        ${t.loved === '1' ? '<i>❤</i>' : ''}`;
-      d2.onclick = () => abrirListaLF('Máquina del tiempo · ' + val, listaLF, i);
-      el.appendChild(d2);
-    });
-  }catch(e){
-    el.innerHTML = '<div class="lf-vacio">Error viajando en el tiempo</div>';
-  }
+    tracks.forEach((t, i) => el.appendChild(filaTrackLF(horaLF(t.ts), t, '',
+      () => abrirListaLF('Máquina del tiempo · ' + val, listaLF, i))));
+  }catch(e){ el.innerHTML = msgErrorLF(e); }
 }
 
 /* ---------- 4. PLAYLIST IA (prompt builder, sin API de pago) ---------- */
@@ -2671,18 +2711,17 @@ async function generarPromptIA(){
   cont.innerHTML = '<div class="lf-cargando">Reuniendo tu historial…</div>';
   $('ia-copiar').style.display = 'none';
   try{
-    const [dTracks, dArtists] = await Promise.all([
-      lfm('user.gettoptracks', `&period=${periodo}&limit=40`),
-      lfm('user.gettopartists', `&period=${periodo}&limit=15`)
+    const r = rangoPeriodo(periodo);
+    const [tracks, artistas] = await Promise.all([
+      lfq('top', {type: 'tracks', from: r.from, to: r.to, limit: 40}),
+      lfq('top', {type: 'artists', from: r.from, to: r.to, limit: 15})
     ]);
-    const tracks = (dTracks.toptracks || {}).track || [];
-    const artistas = (dArtists.topartists || {}).artist || [];
-    const listaTracks = tracks.map(t => `- ${nombreArtista(t)} — ${t.name} (${t.playcount} escuchas)`).join('\n');
-    const listaArtistas = artistas.map(a => `- ${a.name} (${a.playcount} escuchas)`).join('\n');
+    const listaTracks = tracks.map(t => `- ${t.artist} — ${t.track} (${t.plays} escuchas)`).join('\n');
+    const listaArtistas = artistas.map(a => `- ${a.artist} (${a.plays} escuchas)`).join('\n');
     const etiqueta = {'1month': 'el último mes', '3month': 'los últimos 3 meses',
-      '12month': 'el último año', 'overall': 'toda mi historia en Last.fm'}[periodo];
+      '12month': 'el último año', 'overall': 'toda mi historia registrada'}[periodo];
     const prompt =
-`Eres un curador musical. A partir de mi historial real de escucha en Last.fm de ${etiqueta}, arma una playlist narrativa de exactamente 12 canciones que cuente una historia o tenga un hilo conductor (puede ser un estado de ánimo, un viaje, una hora del día, o lo que se te ocurra a partir de los datos). No repitas artista salvo que sea imprescindible para el hilo.
+`Eres un curador musical. A partir de mi historial real de escucha de ${etiqueta}, arma una playlist narrativa de exactamente 12 canciones que cuente una historia o tenga un hilo conductor (puede ser un estado de ánimo, un viaje, una hora del día, o lo que se te ocurra a partir de los datos). No repitas artista salvo que sea imprescindible para el hilo.
 
 Para cada canción dame: número, artista, título, y una frase breve de por qué encaja en el hilo narrativo. Cierra con un párrafo explicando el concepto de la playlist.
 
@@ -2694,11 +2733,9 @@ ${listaArtistas}
 
 Usa solo música de estas listas o muy cercana en estilo/época a ellas.`;
     ultimoPromptIA = prompt;
-    cont.innerHTML = `<div class="lf-prompt">${prompt.replace(/</g, '&lt;')}</div>`;
+    cont.innerHTML = `<div class="lf-prompt">${escLF(prompt)}</div>`;
     $('ia-copiar').style.display = '';
-  }catch(e){
-    cont.innerHTML = '<div class="lf-vacio">Error reuniendo tu historial</div>';
-  }
+  }catch(e){ cont.innerHTML = msgErrorLF(e); }
 }
 function copiarPromptIA(){
   if(!ultimoPromptIA) return;
@@ -2714,36 +2751,20 @@ async function cargarIsla(){
   islaCargada = true;
   const el = $('isla-lista');
   try{
-    const [top, loved] = await Promise.all([
-      lfm('user.gettoptracks', '&period=overall&limit=1000'),
-      lfm('user.getlovedtracks', '&limit=1000')
-    ]);
-    const topTracks = (top.toptracks || {}).track || [];
-    const lovedSet = new Set(((loved.lovedtracks || {}).track || [])
-      .map(t => (nombreArtista(t) + '::' + t.name).toLowerCase()));
-    const nucleo = topTracks
-      .filter(t => lovedSet.has((nombreArtista(t) + '::' + t.name).toLowerCase()))
-      .sort((a, b) => (b.playcount || 0) - (a.playcount || 0))
-      .slice(0, 60);
+    let nucleo = (await lfq('lovedplays', {limit: 1000})).filter(t => t.plays > 0).slice(0, 60);
+    let nota = '';
     if(!nucleo.length){
-      el.innerHTML = '<div class="lf-vacio">Sin cruce (todavía) entre tus más escuchadas y tus favoritas ❤.</div>';
-      return;
+      const r = rangoPeriodo('overall');
+      nucleo = await lfq('top', {type: 'tracks', from: r.from, to: r.to, limit: 60});
+      nota = '<div class="lf-vacio" style="padding:0 0 12px">Aún no hay favoritas ❤ importadas: mientras tanto, esto es lo más reproducido.</div>';
     }
-    const listaLF = nucleo.map((t, i) => pistaLF(nombreArtista(t), t.name, i + 1));
-    el.innerHTML = '';
-    nucleo.forEach((t, i) => {
-      const img = imgLF(t);
-      const d = document.createElement('div');
-      d.className = 'lf-track';
-      d.innerHTML = `<span class="lf-num">${i + 1}</span>
-        ${img ? `<img src="${img}" alt="">` : '<div class="lf-ph"></div>'}
-        <div class="lf-txt"><b>${t.name}</b><span>${nombreArtista(t)}</span></div>
-        <i>♥ ${t.playcount}×</i>`;
-      d.onclick = () => abrirListaLF('Isla desierta', listaLF, i);
-      el.appendChild(d);
-    });
+    if(!nucleo.length){ el.innerHTML = '<div class="lf-vacio">Sin datos todavía.</div>'; return; }
+    const listaLF = aPistasLF(nucleo);
+    el.innerHTML = nota;
+    nucleo.forEach((t, i) => el.appendChild(filaTrackLF(i + 1, t, '♥ ' + t.plays + '×',
+      () => abrirListaLF('Isla desierta', listaLF, i))));
   }catch(e){
-    el.innerHTML = '<div class="lf-vacio">Error cruzando favoritas y reproducciones</div>';
+    el.innerHTML = msgErrorLF(e);
     islaCargada = false;
   }
 }
@@ -2755,57 +2776,141 @@ async function cargarRetrovisor(){
   retroCargado = true;
   const el = $('retro-lista');
   try{
-    const info = await lfm('user.getinfo');
-    const inicioTs = info.user && info.user.registered && info.user.registered.unixtime;
-    const anioInicio = inicioTs ? new Date(inicioTs * 1000).getFullYear() : 2008;
     const hoy = new Date();
+    const md = String(hoy.getMonth() + 1).padStart(2, '0') + '-' + String(hoy.getDate()).padStart(2, '0');
+    const filas = (await lfq('onthisday', {md, off: offSeg(), limit: 1000}))
+      .filter(t => Number(t.anio) !== hoy.getFullYear());
     $('retro-intro').textContent =
-      `Hoy es ${hoy.toLocaleDateString('es-MX', {day: 'numeric', month: 'long'})} — ` +
-      `esto sonaba en años anteriores, desde ${anioInicio}.`;
-    const anios = [];
-    for(let y = hoy.getFullYear() - 1; y >= anioInicio; y--) anios.push(y);
-    el.innerHTML = '<div class="lf-cargando">Consultando años anteriores…</div>';
-    const bloques = [];
-    for(const y of anios){
-      const d = new Date(y, hoy.getMonth(), hoy.getDate(), 0, 0, 0);
-      const from = Math.floor(d.getTime() / 1000);
-      const to = from + 86399;
-      try{
-        const data = await lfm('user.getrecenttracks', `&from=${from}&to=${to}&limit=50&extended=1`);
-        const rt = data.recenttracks || {};
-        let tracks = Array.isArray(rt.track) ? rt.track : (rt.track ? [rt.track] : []);
-        tracks = tracks.filter(t => t.date);
-        if(tracks.length) bloques.push({año: y, tracks});
-      }catch(_){ /* seguir con el siguiente año */ }
-    }
-    if(!bloques.length){
-      el.innerHTML = '<div class="lf-vacio">Sin scrobbles este mismo día en años anteriores.</div>';
+      `Hoy es ${hoy.toLocaleDateString('es-MX', {day: 'numeric', month: 'long'})} — esto sonaba en años anteriores.`;
+    if(!filas.length){
+      el.innerHTML = '<div class="lf-vacio">Sin escuchas este mismo día en años anteriores (por ahora).</div>';
       return;
     }
+    const porAnio = {};
+    filas.forEach(t => (porAnio[t.anio] = porAnio[t.anio] || []).push(t));
     el.innerHTML = '';
-    bloques.forEach(b => {
+    Object.keys(porAnio).sort((a, b) => b - a).forEach(anio => {
+      const lista = porAnio[anio];
       const h = document.createElement('h3');
       h.className = 'lf-h'; h.style.marginTop = '18px';
-      h.textContent = `HACE ${hoy.getFullYear() - b.año} AÑOS · ${b.año}`;
+      h.textContent = `HACE ${hoy.getFullYear() - anio} AÑOS · ${anio}`;
       el.appendChild(h);
-      const listaLF = b.tracks.map((t, i) => pistaLF(nombreArtista(t), t.name, i + 1));
-      b.tracks.forEach((t, i) => {
-        const hora = (t.date && t.date['#text']) ? t.date['#text'].split(', ')[1] : '';
-        const img = imgLF(t);
-        const d = document.createElement('div');
-        d.className = 'lf-track';
-        d.innerHTML = `<span class="lf-num">${hora || ''}</span>
-          ${img ? `<img src="${img}" alt="">` : '<div class="lf-ph"></div>'}
-          <div class="lf-txt"><b>${t.name}</b><span>${nombreArtista(t)}</span></div>
-          ${t.loved === '1' ? '<i>❤</i>' : ''}`;
-        d.onclick = () => abrirListaLF(`Retrovisor · ${b.año}`, listaLF, i);
-        el.appendChild(d);
-      });
+      const listaLF = aPistasLF(lista);
+      lista.forEach((t, i) => el.appendChild(filaTrackLF(horaLF(t.ts), t, '',
+        () => abrirListaLF('Retrovisor · ' + anio, listaLF, i))));
     });
   }catch(e){
-    el.innerHTML = '<div class="lf-vacio">Error cargando el retrovisor</div>';
+    el.innerHTML = msgErrorLF(e);
     retroCargado = false;
   }
+}
+
+/* ---------- 7. WRAPPED ---------- */
+let wrapInit = false, wrapDatos = null;
+async function cargarWrapped(){
+  if(wrapInit) return;
+  wrapInit = true;
+  try{
+    const s = await lfq('stats', {off: offSeg()});
+    const sel = $('wr-anio');
+    sel.innerHTML = '<option value="all">TODA MI HISTORIA</option>' +
+      s.anios.slice().reverse().map(a => `<option value="${a.anio}">${a.anio}</option>`).join('');
+    const hoy = new Date().getFullYear();
+    const prev = s.anios.find(a => Number(a.anio) === hoy);
+    sel.value = prev ? String(hoy) : (s.anios.length ? s.anios[s.anios.length - 1].anio : 'all');
+    generarWrapped();
+  }catch(e){
+    $('wr-salida').innerHTML = msgErrorLF(e);
+    wrapInit = false;
+  }
+}
+async function generarWrapped(){
+  const sel = $('wr-anio').value, out = $('wr-salida');
+  out.innerHTML = '<div class="lf-cargando">Calculando tu año…</div>';
+  $('wr-card').style.display = 'none';
+  let from = 0, to = 4102444800, titulo = 'TODA TU HISTORIA';
+  if(sel !== 'all'){
+    from = Math.floor(new Date(Number(sel), 0, 1).getTime() / 1000);
+    to = Math.floor(new Date(Number(sel) + 1, 0, 1).getTime() / 1000) - 1;
+    titulo = 'TU ' + sel;
+  }
+  try{
+    const w = await lfq('wrapped', {from, to, off: offSeg()});
+    wrapDatos = {w, titulo};
+    if(!w.plays){ out.innerHTML = '<div class="lf-vacio">Sin escuchas en ese periodo (todavía).</div>'; return; }
+    const mesTop = w.meses.slice().sort((a, b) => b.plays - a.plays)[0];
+    const horaTop = w.horas.slice().sort((a, b) => b.plays - a.plays)[0];
+    const maxMes = Math.max(...w.meses.map(m => m.plays));
+    const maxA = w.topArtistas.length ? w.topArtistas[0].plays : 1;
+    const nombreMes = ym => { const [y, m] = ym.split('-'); return MESES_ES[Number(m) - 1].toUpperCase() + (sel === 'all' ? ' ' + y : ''); };
+    const hh = Math.round(w.plays * 3.5 / 60);
+    const stats = [
+      [Number(w.plays).toLocaleString(), 'escuchas'],
+      [Number(w.artistas).toLocaleString(), 'artistas distintos'],
+      [Number(w.canciones).toLocaleString(), 'canciones distintas'],
+      ['≈ ' + hh.toLocaleString() + ' h', 'de música (est. 3.5 min)'],
+      [mesTop ? nombreMes(mesTop.mes) : '—', 'mes más activo'],
+      [horaTop ? horaTop.hora + ':00' : '—', 'hora pico'],
+      [w.diaTop ? w.diaTop.plays : '—', 'récord en un día · ' + (w.diaTop ? w.diaTop.dia : '')]
+    ];
+    const lista = (arr, f1, f2) => arr.map((x, i) =>
+      `<div class="wr-fila"><span class="wr-n">${i + 1}</span><div><b>${escLF(f1(x))}</b><span>${escLF(f2(x))}</span></div><i>${x.plays}×</i></div>`).join('');
+    out.innerHTML = `
+      <h2 class="wr-tit">${titulo}</h2>
+      <div class="lf-stats">${stats.map(([n, l]) => `<div class="lf-stat"><b>${n}</b><span>${escLF(l)}</span></div>`).join('')}</div>
+      <div class="lf-cols" style="margin-top:22px">
+        <div><h3 class="lf-h">TOP ARTISTAS</h3>
+          ${w.topArtistas.map((a, i) => `<div class="wr-fila"><span class="wr-n">${i + 1}</span>
+            <div style="flex:1"><b>${escLF(a.artist)}</b><div class="wr-barra"><u style="width:${Math.round(a.plays / maxA * 100)}%"></u></div></div><i>${a.plays}×</i></div>`).join('')}
+        </div>
+        <div><h3 class="lf-h">TOP CANCIONES <small style="opacity:.6">(clic para reproducir)</small></h3>
+          <div id="wr-tracks">${lista(w.topCanciones, x => x.track, x => x.artist)}</div></div>
+        <div><h3 class="lf-h">TOP ÁLBUMES</h3>
+          ${lista(w.topAlbumes, x => x.album, x => x.artist)}</div>
+      </div>
+      <h3 class="lf-h" style="margin-top:22px">ESCUCHAS POR MES</h3>
+      <div class="wr-meses">${w.meses.map(m => `<div title="${m.mes}: ${m.plays}"><u style="height:${Math.max(4, Math.round(m.plays / maxMes * 100))}%"></u><span>${MESES_ES[Number(m.mes.split('-')[1]) - 1]}</span></div>`).join('')}</div>
+      <div class="lf-cols" style="margin-top:22px">
+        <div class="wr-hito"><span>PRIMERA ESCUCHA</span><b>${escLF(w.primera.track)}</b><em>${escLF(w.primera.artist)} · ${fechaLF(w.primera.ts)}</em></div>
+        <div class="wr-hito"><span>ÚLTIMA ESCUCHA</span><b>${escLF(w.ultima.track)}</b><em>${escLF(w.ultima.artist)} · ${fechaLF(w.ultima.ts)}</em></div>
+      </div>`;
+    out.querySelectorAll('#wr-tracks .wr-fila').forEach((f, i) => {
+      f.style.cursor = 'pointer';
+      f.onclick = () => abrirListaLF('Wrapped · ' + titulo, aPistasLF(w.topCanciones), i);
+    });
+    $('wr-card').style.display = '';
+    pintarAvisoParcial();
+  }catch(e){ out.innerHTML = msgErrorLF(e); }
+}
+/* tarjeta descargable (PNG 1080×1350) */
+function descargarTarjetaWrapped(){
+  if(!wrapDatos) return;
+  const {w, titulo} = wrapDatos;
+  const c = document.createElement('canvas'); c.width = 1080; c.height = 1350;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 1080, 1350);
+  grad.addColorStop(0, '#1a0a0c'); grad.addColorStop(1, '#0b0b0e');
+  g.fillStyle = grad; g.fillRect(0, 0, 1080, 1350);
+  g.fillStyle = '#d51007'; g.fillRect(70, 90, 90, 8);
+  g.fillStyle = '#e8e6e1'; g.font = '700 74px sans-serif'; g.fillText(titulo, 70, 190);
+  g.fillStyle = '#9a978f'; g.font = '32px sans-serif';
+  g.fillText(Number(w.plays).toLocaleString() + ' escuchas · ' + Number(w.artistas).toLocaleString() + ' artistas', 70, 245);
+  const bloque = (tit, filas, y) => {
+    g.fillStyle = '#d51007'; g.font = '700 28px sans-serif'; g.fillText(tit, 70, y);
+    g.fillStyle = '#e8e6e1'; g.font = '36px sans-serif';
+    filas.forEach((f, i) => {
+      let t = (i + 1) + '  ' + f; if(t.length > 38) t = t.slice(0, 37) + '…';
+      g.fillText(t, 70, y + 58 + i * 54);
+    });
+  };
+  bloque('TOP ARTISTAS', w.topArtistas.map(a => a.artist + '  ·  ' + a.plays), 340);
+  bloque('TOP CANCIONES', w.topCanciones.map(t => t.track + ' — ' + t.artist), 700);
+  bloque('TOP ÁLBUMES', w.topAlbumes.slice(0, 3).map(a => a.album), 1060);
+  g.fillStyle = '#9a978f'; g.font = '26px sans-serif'; g.fillText('DISCOTECA · kinoluiggi.github.io/discoteca', 70, 1290);
+  c.toBlob(b => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b); a.download = 'wrapped-' + titulo.toLowerCase().replace(/\s+/g, '-') + '.png'; a.click();
+  });
 }
 
 /* ====================== NOVEDADES (últimas descargas de Soulseek) ====================== */
