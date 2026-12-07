@@ -29,6 +29,13 @@ document.getElementById('go').onclick=async function(){
   btn.disabled=true;
   try{
     var data=JSON.parse(await file.text());
+    if(data.loves){
+      var lv=data.loves.map(function(r){return {artist:r[0],track:r[1]};});
+      var rl=await fetch(W,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'import',token:tok,loves:lv})});
+      var jl=await rl.json().catch(function(){return {};});
+      log(jl.ok?('Listo: '+jl.favoritas+' favoritas importadas.'):('Error: '+(jl.error||rl.status)));
+      btn.disabled=false;return;
+    }
     var filas=(data.filas||[]).slice(0,max);
     var enviadas=0;
     for(var i=0;i<filas.length;i+=LOTE){
