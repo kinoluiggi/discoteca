@@ -529,7 +529,7 @@ input[type=range]::-moz-range-thumb{
 <!-- ================= VISTA PARA TI ================= -->
 <div id="vista-parati" style="display:none">
   <p class="lf-intro" style="padding:0 26px">Discos de los últimos años que podrían gustarte, según tu historial de escucha.
-    Se calculan con fuentes abiertas (ListenBrainz, MusicBrainz) y se actualizan cada semana.</p>
+    Se calculan con tus escuchas, los estilos de tu colección de Discogs y MusicBrainz, y se actualizan cada semana.</p>
   <div class="controles" style="flex-wrap:wrap">
     <span id="pt-filtros">
       <button class="chip activo" data-f="todos" onclick="ptFiltrar('todos')">TODOS</button>
@@ -2944,7 +2944,7 @@ function descargarTarjetaWrapped(){
    Tus gustos (tu base de escuchas) → artistas parecidos (ListenBrainz Labs) → discos recientes
    (MusicBrainz) → portadas (Cover Art Archive). Se calcula en el navegador y se guarda 7 días. */
 const PT_TTL = 7 * 86400 * 1000;
-const PT_ANIOS = 3;
+const PT_ANIOS = 4;
 let ptListo = false, ptCalculando = false, ptItems = [], ptFiltro = 'todos', ptUltimaMB = 0;
 const ptSleep = ms => new Promise(r => setTimeout(r, ms));
 function ptNorm(s){
@@ -2986,72 +2986,127 @@ function ptProg(msg, pct){
   el.innerHTML = escLF(msg) + '<div class="pt-barra"><u style="width:' + Math.round(pct) + '%"></u></div>';
 }
 
+let ptUltimaDG = 0;
+async function ptDG(ruta, params, intento){
+  intento = intento || 0;
+  const espera = Math.max(0, 1150 - (Date.now() - ptUltimaDG));
+  if(espera) await ptSleep(espera);
+  ptUltimaDG = Date.now();
+  const u = new URL('https://api.discogs.com/' + ruta);
+  Object.entries(params || {}).forEach(([k, v]) => u.searchParams.set(k, v));
+  u.searchParams.set('token', CONFIG.DISCOGS_TOKEN);
+  const r = await fetch(u);
+  if(r.status === 429 && intento < 3){ await ptSleep(8000); return ptDG(ruta, params, intento + 1); }
+  if(!r.ok) throw new Error('Discogs ' + r.status);
+  return r.json();
+}
+function ptArtistaDG(t){                       // "Artista (2) - Álbum" → ["Artista", "Álbum"]
+  const i = t.indexOf(' - ');
+  const art = (i > 0 ? t.slice(0, i) : t).replace(/\s*\(\d+\)\s*$/, '').replace(/\*+$/, '').trim();
+  return [art, i > 0 ? t.slice(i + 3).trim() : t];
+}
+const PT_ESTILOS_FUERA = new Set(['Soundtrack','Vocal','Score','Spoken Word','Christmas','Easy Listening','Musical','Comedy','Stage & Screen','Children\'s']);
+
+/* perfil de estilos y artistas conocidos desde tu colección de Discogs */
+async function ptPerfilDiscogs(prog){
+  const c = ptLeer('pt_perfil', null);
+  if(c && Date.now() - c.t < 30 * 86400000) return c;
+  const estilos = {}, artistas = [];
+  let pagina = 1, paginas = 1;
+  while(pagina <= paginas && pagina <= 10){
+    prog('Leyendo tu colección de Discogs… ' + pagina + '/' + paginas, 4 + pagina / Math.max(paginas, 1) * 8);
+    const d = await ptDG('users/' + CONFIG.DISCOGS_USER + '/collection/folders/0/releases', {per_page: 100, page: pagina});
+    paginas = (d.pagination && d.pagination.pages) || 1;
+    (d.releases || []).forEach(r => {
+      const bi = r.basic_information || {};
+      (bi.styles || []).forEach(s => estilos[s] = (estilos[s] || 0) + 1);
+      (bi.artists || []).forEach(x => artistas.push(ptNorm(String(x.name).replace(/\s*\(\d+\)\s*$/, ''))));
+    });
+    pagina++;
+  }
+  const perfil = {t: Date.now(), estilos, artistas};
+  ptGuardar('pt_perfil', perfil);
+  return perfil;
+}
+
 async function ptCalcular(){
   const ahora = Math.floor(Date.now() / 1000);
-  ptProg('Leyendo tus gustos…', 3);
+  const anioActual = new Date().getFullYear();
+  ptProg('Leyendo tus gustos…', 2);
   const [recientes, siempre] = await Promise.all([
-    lfq('top', {type: 'artists', from: ahora - PT_ANIOS * 365 * 86400, to: ahora + 86400, limit: 40}),
+    lfq('top', {type: 'artists', from: ahora - PT_ANIOS * 365 * 86400, to: ahora + 86400, limit: 30}),
     lfq('top', {type: 'artists', from: 0, to: ahora + 86400, limit: 1000})
   ]);
-  if(!recientes.length) throw new Error('Aún no hay historial suficiente');
-  const conocidos = new Set(siempre.map(a => ptNorm(a.artist)));
+  const perfil = await ptPerfilDiscogs(ptProg);
+  const conocidos = new Set(siempre.map(a => ptNorm(a.artist)).concat(perfil.artistas));
   INDICE.forEach(e => conocidos.add(ptNorm(e.artista)));
+  const items = [];
 
-  // 1) semillas con su MBID
+  // A) discos nuevos de artistas que ya escuchas (MusicBrainz)
   const semillas = [];
-  const maxPlays = recientes[0].plays;
-  const base = recientes.slice(0, 25);
+  const base = recientes.slice(0, 12);
+  const maxPlays = base.length ? base[0].plays : 1;
   for(let i = 0; i < base.length; i++){
-    ptProg('Reconociendo a tus artistas… ' + (i + 1) + '/' + base.length, 5 + i / base.length * 25);
+    ptProg('Reconociendo a tus artistas… ' + (i + 1) + '/' + base.length, 14 + i / base.length * 14);
     const id = await ptMbid(base[i].artist);
     if(id) semillas.push({mbid: id, nombre: base[i].artist, peso: base[i].plays / maxPlays});
   }
-  if(!semillas.length) throw new Error('No se pudieron identificar tus artistas en MusicBrainz');
-
-  // 2) artistas parecidos (una sola llamada)
-  ptProg('Buscando artistas parecidos…', 32);
-  const alg = 'session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30';
-  const u = new URL('https://labs.api.listenbrainz.org/similar-artists/json');
-  semillas.forEach(s => u.searchParams.append('artist_mbids', s.mbid));
-  u.searchParams.set('algorithm', alg);
-  let filas = [];
-  try{ filas = await (await fetch(u)).json(); }catch(_){ filas = []; }
-  const porSemilla = {}; semillas.forEach(s => porSemilla[s.mbid] = s);
-  const maxRef = {};
-  filas.forEach(f => { maxRef[f.reference_mbid] = Math.max(maxRef[f.reference_mbid] || 1, f.score); });
-  const agreg = {};
-  filas.forEach(f => {
-    const s = porSemilla[f.reference_mbid]; if(!s) return;
-    if(conocidos.has(ptNorm(f.name))) return;
-    const a = agreg[f.artist_mbid] = agreg[f.artist_mbid] || {mbid: f.artist_mbid, nombre: f.name, score: 0, razones: []};
-    a.score += (f.score / maxRef[f.reference_mbid]) * (0.4 + s.peso);
-    if(a.razones.length < 2 && !a.razones.includes(s.nombre)) a.razones.push(s.nombre);
-  });
-  const parecidos = Object.values(agreg).sort((a, b) => b.score - a.score).slice(0, 25);
-
-  // 3) discos recientes
-  const desde = (new Date().getFullYear() - PT_ANIOS) + '-01-01';
-  const hasta = new Date().getFullYear() + '-12-31';
-  const objetivos = semillas.slice(0, 15).map(s => ({mbid: s.mbid, nombre: s.nombre, tipo: 'tuyo', score: 1 + s.peso, razon: 'Nuevo de un artista que escuchas'}))
-    .concat(parecidos.map(p => ({mbid: p.mbid, nombre: p.nombre, tipo: 'nuevo', score: p.score, razon: 'Porque escuchas a ' + p.razones.join(' y ')})));
-  const items = [];
-  for(let i = 0; i < objetivos.length; i++){
-    const o = objetivos[i];
-    ptProg('Buscando discos recientes… ' + (i + 1) + '/' + objetivos.length, 35 + i / objetivos.length * 63);
+  const desde = (anioActual - PT_ANIOS) + '-01-01', hasta = anioActual + '-12-31';
+  for(let i = 0; i < semillas.length; i++){
+    const s = semillas[i];
+    ptProg('Buscando lo nuevo de tus artistas… ' + (i + 1) + '/' + semillas.length, 28 + i / semillas.length * 22);
     try{
       const d = await ptMB('release-group', {
-        query: 'arid:' + o.mbid + ' AND primarytype:album AND firstreleasedate:[' + desde + ' TO ' + hasta + ']', limit: 8});
+        query: 'arid:' + s.mbid + ' AND primarytype:album AND firstreleasedate:[' + desde + ' TO ' + hasta + ']', limit: 8});
       (d['release-groups'] || []).forEach(rg => {
-        if((rg['secondary-types'] || []).length) return;          // sin en vivo, recopilatorios, remixes…
-        if(/(remaster|deluxe|anniversary|expanded|reissue|alternate|collection|edition|sessions?$)/i.test(rg.title)) return;   // reediciones
-        items.push({rg: rg.id, artista: o.nombre, titulo: rg.title, fecha: rg['first-release-date'] || '',
-          tipo: o.tipo, score: o.score, razon: o.razon});
+        if((rg['secondary-types'] || []).length) return;
+        if(/(remaster|deluxe|anniversary|expanded|reissue|alternate|collection|edition|sessions?$)/i.test(rg.title)) return;
+        items.push({rg: rg.id, artista: s.nombre, titulo: rg.title, fecha: rg['first-release-date'] || '',
+          tipo: 'tuyo', score: 1 + s.peso, razon: 'Nuevo de un artista que escuchas', fuente: 'mb',
+          img: 'https://coverartarchive.org/release-group/' + rg.id + '/front-250'});
       });
-    }catch(_){ /* se sigue con el siguiente */ }
+    }catch(_){}
   }
-  const vistos = new Set();
-  const final = items.filter(it => !vistos.has(it.rg) && vistos.add(it.rg))
+
+  // B) descubrimientos por estilo (Discogs): los más coleccionados de cada año
+  const estilos = Object.entries(perfil.estilos).filter(([s]) => !PT_ESTILOS_FUERA.has(s))
+    .sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const totalEst = estilos.reduce((n, [, c]) => n + c, 0) || 1;
+  const peso = {}; const sumaRaiz = estilos.reduce((n, [, c]) => n + Math.sqrt(c), 0) || 1;
+  estilos.forEach(([s, c]) => peso[s] = Math.sqrt(c) / sumaRaiz);
+  const anios = []; for(let y = anioActual; y > anioActual - 4; y--) anios.push(y);
+  const vistos = new Set(), cand = [];
+  let n = 0; const total = estilos.length * anios.length;
+  for(const [est] of estilos){
+    for(const y of anios){
+      n++;
+      ptProg('Descubriendo en «' + est + '» · ' + y + '…', 50 + n / total * 48);
+      try{
+        const d = await ptDG('database/search', {type: 'master', style: est, year: y, sort: 'have', sort_order: 'desc', per_page: 15});
+        (d.results || []).forEach(r => {
+          if(vistos.has(r.master_id || r.id)) return;
+          vistos.add(r.master_id || r.id);
+          const [art, alb] = ptArtistaDG(r.title || '');
+          if(!art || /^various/i.test(art) || conocidos.has(ptNorm(art))) return;
+          if(/(remaster|deluxe|anniversary|expanded|reissue|collect|live|anthology|vaults?|tapes|sessions?|archive|unreleased|bootleg|greatest|best of|demos?|rarities|b-sides|box set|soundtrack)/i.test(alb)) return;
+          const comp = (r.style || []).filter(s => peso[s]);
+          const match = comp.reduce((m, s) => m + peso[s], 0);
+          const have = (r.community && r.community.have) || 1;
+          cand.push({dg: r.master_id || r.id, artista: art, titulo: alb, fecha: String(r.year || y), tipo: 'nuevo',
+            score: match * 0.6 + Math.min(1, Math.log10(have + 1) / 4) * 0.4,
+            razon: 'Estilos que coleccionas: ' + (comp.slice(0, 3).join(', ') || est), fuente: 'dg',
+            img: r.cover_image || r.thumb || ''});
+        });
+      }catch(_){}
+    }
+  }
+  cand.sort((a, b) => b.score - a.score).slice(0, 160).forEach(c => items.push(c));
+
+  const id = it => it.rg || ('d' + it.dg);
+  const unicos = new Set();
+  const final = items.filter(it => !unicos.has(id(it)) && unicos.add(id(it)))
     .sort((a, b) => (b.score - a.score) || String(b.fecha).localeCompare(String(a.fecha)));
+  final.forEach(it => it.id = id(it));
   ptGuardar('pt_cache', {t: Date.now(), items: final});
   return final;
 }
@@ -3094,19 +3149,19 @@ function ptFiltrar(f){
 function ptPintar(){
   const desc = new Set(ptLeer('pt_desc', []));
   const anio = $('pt-anio').value;
-  const lista = ptItems.filter(it => !desc.has(it.rg) &&
+  const lista = ptItems.filter(it => !desc.has(it.id) &&
     (ptFiltro === 'todos' || it.tipo === ptFiltro) && (!anio || String(it.fecha).slice(0, 4) === anio));
   const el = $('pt-lista');
   if(!lista.length){ el.innerHTML = '<div class="lf-vacio">Nada con ese filtro.</div>'; return; }
   el.innerHTML = '';
-  lista.slice(0, 120).forEach(it => {
+  lista.slice(0, 200).forEach(it => {
     const d = document.createElement('div');
     d.className = 'pt-card';
-    d.innerHTML = '<div class="pt-img"><img loading="lazy" alt="" src="https://coverartarchive.org/release-group/' + it.rg + '/front-250" onerror="this.remove()"></div>' +
+    d.innerHTML = '<div class="pt-img"><img loading="lazy" alt="" referrerpolicy="no-referrer" src="' + escLF(it.img) + '" onerror="this.remove()"></div>' +
       '<b>' + escLF(it.titulo) + '</b><span>' + escLF(it.artista) + ' · ' + escLF(String(it.fecha).slice(0, 4)) + '</span>' +
       '<em>' + escLF(it.razon) + '</em>' +
-      '<div class="pt-bt"><button title="Reproducir" onclick="ptReproducir(\'' + it.rg + '\')">▶</button>' +
-      '<button title="No me interesa" onclick="ptDescartar(\'' + it.rg + '\')">✕</button></div>';
+      '<div class="pt-bt"><button title="Reproducir" onclick="ptReproducir(\'' + it.id + '\')">▶</button>' +
+      '<button title="No me interesa" onclick="ptDescartar(\'' + it.id + '\')">✕</button></div>';
     el.appendChild(d);
   });
 }
@@ -3114,15 +3169,20 @@ function ptDescartar(rg){
   const d = ptLeer('pt_desc', []); if(!d.includes(rg)) d.push(rg);
   ptGuardar('pt_desc', d); ptPintar();
 }
-async function ptReproducir(rg){
-  const it = ptItems.find(x => x.rg === rg); if(!it) return;
+async function ptReproducir(id){
+  const it = ptItems.find(x => x.id === id); if(!it) return;
   avisar('Buscando las pistas de «' + it.titulo + '»…');
   try{
-    const d = await ptMB('release', {'release-group': rg, inc: 'recordings', status: 'official', limit: 1});
-    const rel = (d.releases || [])[0];
-    const pistas = [];
-    ((rel && rel.media) || []).forEach(m => (m.tracks || []).forEach(t => pistas.push(t.title)));
-    if(!pistas.length){ avisar('⚠ MusicBrainz no tiene las pistas de este disco todavía'); return; }
+    let pistas = [];
+    if(it.fuente === 'dg'){
+      const d = await ptDG('masters/' + it.dg, {});
+      pistas = (d.tracklist || []).filter(t => t.type_ === 'track' && t.title).map(t => t.title);
+    }else{
+      const d = await ptMB('release', {'release-group': it.rg, inc: 'recordings', status: 'official', limit: 1});
+      const rel = (d.releases || [])[0];
+      ((rel && rel.media) || []).forEach(m => (m.tracks || []).forEach(t => pistas.push(t.title)));
+    }
+    if(!pistas.length){ avisar('⚠ No hay pistas registradas para este disco todavía'); return; }
     abrirListaLF(it.artista + ' — ' + it.titulo, pistas.map((t, i) => pistaLF(it.artista, t, i + 1)), 0);
   }catch(e){ avisar('⚠ No se pudo cargar el disco'); }
 }
