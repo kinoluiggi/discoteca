@@ -350,6 +350,13 @@ input[type=range]::-moz-range-thumb{
 .wr-meses span{font-size:10px;color:#9a978f;margin-top:4px}
 .wr-hito{background:#141416;border:1px solid #222;border-radius:10px;padding:14px}
 .wr-hito span{font-size:11px;letter-spacing:1px;color:#d51007}.wr-hito b{display:block;font-size:16px;margin:6px 0 2px}.wr-hito em{font-style:normal;color:#9a978f;font-size:12px}
+.pt-prog{margin:0 26px 14px;color:#9a978f;font-size:13px}
+.pt-barra{height:6px;background:#222;border-radius:3px;margin-top:8px;overflow:hidden}.pt-barra u{display:block;height:100%;background:#d51007;transition:width .4s}
+.pt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:18px;padding:0 26px 40px}
+.pt-card{display:flex;flex-direction:column;gap:3px;position:relative}
+.pt-img{aspect-ratio:1/1;background:#18181b;border-radius:6px;overflow:hidden}.pt-img img{width:100%;height:100%;object-fit:cover;display:block}
+.pt-card b{font-size:13px;margin-top:6px}.pt-card span{font-size:12px;color:#9a978f}.pt-card em{font-style:normal;font-size:11px;color:#c9a35a}
+.pt-bt{display:flex;gap:6px;margin-top:6px}.pt-bt button{background:#18181b;border:1px solid #333;color:#e8e6e1;border-radius:6px;padding:5px 12px;cursor:pointer}.pt-bt button:hover{border-color:#d51007}
 </style>
 
 <script data-goatcounter="https://kinoluiggi.goatcounter.com/count"
@@ -367,6 +374,7 @@ input[type=range]::-moz-range-thumb{
   <button class="tab" data-tab="vinilos">VINILOS</button>
   <button class="tab" data-tab="lastfm">LAST.FM</button>
   <button class="tab" data-tab="novedades">NOVEDADES</button>
+  <button class="tab" data-tab="parati">PARA TI</button>
   <button class="tab" data-tab="playlists">PLAYLISTS</button>
 </nav>
 
@@ -516,6 +524,24 @@ input[type=range]::-moz-range-thumb{
     </div>
     <div id="wr-salida"><div class="lf-cargando">Cargando…</div></div>
   </div>
+</div>
+
+<!-- ================= VISTA PARA TI ================= -->
+<div id="vista-parati" style="display:none">
+  <p class="lf-intro" style="padding:0 26px">Discos de los últimos años que podrían gustarte, según tu historial de escucha.
+    Se calculan con fuentes abiertas (ListenBrainz, MusicBrainz) y se actualizan cada semana.</p>
+  <div class="controles" style="flex-wrap:wrap">
+    <span id="pt-filtros">
+      <button class="chip activo" data-f="todos" onclick="ptFiltrar('todos')">TODOS</button>
+      <button class="chip" data-f="tuyo" onclick="ptFiltrar('tuyo')">DE TUS ARTISTAS</button>
+      <button class="chip" data-f="nuevo" onclick="ptFiltrar('nuevo')">DESCUBRIMIENTOS</button>
+    </span>
+    <select class="selector" id="pt-anio" onchange="ptPintar()"></select>
+    <button class="btn-azar" onclick="ptActualizar()">↻ ACTUALIZAR</button>
+    <div class="contador" id="pt-estado"></div>
+  </div>
+  <div id="pt-prog" class="pt-prog" style="display:none"></div>
+  <div id="pt-lista" class="pt-grid"></div>
 </div>
 
 <!-- ================= VISTA NOVEDADES ================= -->
@@ -1125,10 +1151,10 @@ function pintarAlbumUI(){
 }
 
 let TAB = 'discoteca';
-const VISTAS = {discoteca:'vista-grid', vinilos:'vista-vinilos', lastfm:'vista-lastfm', novedades:'vista-novedades', playlists:'vista-playlists'};
+const VISTAS = {discoteca:'vista-grid', vinilos:'vista-vinilos', lastfm:'vista-lastfm', novedades:'vista-novedades', parati:'vista-parati', playlists:'vista-playlists'};
 function irTab(t){
   TAB = t;
-  ['vista-grid','vista-vinilos','vista-lastfm','vista-novedades','vista-playlists','vista-player']
+  ['vista-grid','vista-vinilos','vista-lastfm','vista-novedades','vista-parati','vista-playlists','vista-player']
     .forEach(id=>$(id).style.display='none');
   $(VISTAS[t]).style.display='block';
   document.querySelectorAll('.tab').forEach(b=>
@@ -1136,13 +1162,14 @@ function irTab(t){
   if(t==='vinilos') initVinilos();
   if(t==='lastfm') initLastfm();
   if(t==='novedades') initNovedades();
+  if(t==='parati') initParaTi();
   if(t==='playlists') initPlaylists();
 }
 
 let scrollGuardado = 0;
 function mostrarPlayer(){
   scrollGuardado = window.scrollY;
-  ['vista-grid','vista-vinilos','vista-lastfm','vista-novedades','vista-playlists']
+  ['vista-grid','vista-vinilos','vista-lastfm','vista-novedades','vista-parati','vista-playlists']
     .forEach(id=>$(id).style.display='none');
   $('vista-player').style.display='block';
   window.scrollTo(0,0);
@@ -2911,6 +2938,197 @@ function descargarTarjetaWrapped(){
     const a = document.createElement('a');
     a.href = URL.createObjectURL(b); a.download = 'wrapped-' + titulo.toLowerCase().replace(/\s+/g, '-') + '.png'; a.click();
   });
+}
+
+/* ====================== PARA TI: recomendaciones con fuentes abiertas ======================
+   Tus gustos (tu base de escuchas) → artistas parecidos (ListenBrainz Labs) → discos recientes
+   (MusicBrainz) → portadas (Cover Art Archive). Se calcula en el navegador y se guarda 7 días. */
+const PT_TTL = 7 * 86400 * 1000;
+const PT_ANIOS = 3;
+let ptListo = false, ptCalculando = false, ptItems = [], ptFiltro = 'todos', ptUltimaMB = 0;
+const ptSleep = ms => new Promise(r => setTimeout(r, ms));
+function ptNorm(s){
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/^the /, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function ptLeer(k, def){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; }catch(_){ return def; } }
+function ptGuardar(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(_){} }
+
+async function ptMB(ruta, params, intento){
+  intento = intento || 0;
+  const espera = Math.max(0, 1150 - (Date.now() - ptUltimaMB));
+  if(espera) await ptSleep(espera);
+  ptUltimaMB = Date.now();
+  const u = new URL('https://musicbrainz.org/ws/2/' + ruta);
+  Object.entries(params || {}).forEach(([k, v]) => u.searchParams.set(k, v));
+  u.searchParams.set('fmt', 'json');
+  const r = await fetch(u);
+  if((r.status === 503 || r.status === 429) && intento < 3){ await ptSleep(4000 * (intento + 1)); return ptMB(ruta, params, intento + 1); }
+  if(!r.ok) throw new Error('MusicBrainz ' + r.status);
+  return r.json();
+}
+async function ptMbid(nombre){
+  const cache = ptLeer('pt_mbid', {});
+  const k = ptNorm(nombre);
+  if(Object.prototype.hasOwnProperty.call(cache, k)) return cache[k];
+  let id = null;
+  try{
+    const d = await ptMB('artist', {query: 'artist:"' + nombre.replace(/"/g, '') + '"', limit: 3});
+    const a = (d.artists || []).find(x => ptNorm(x.name) === k && x.score >= 90) || null;
+    id = a ? a.id : null;
+  }catch(_){ return undefined; }          // fallo temporal: no se cachea
+  cache[k] = id; ptGuardar('pt_mbid', cache);
+  return id;
+}
+function ptProg(msg, pct){
+  const el = $('pt-prog'); if(!el) return;
+  el.style.display = 'block';
+  el.innerHTML = escLF(msg) + '<div class="pt-barra"><u style="width:' + Math.round(pct) + '%"></u></div>';
+}
+
+async function ptCalcular(){
+  const ahora = Math.floor(Date.now() / 1000);
+  ptProg('Leyendo tus gustos…', 3);
+  const [recientes, siempre] = await Promise.all([
+    lfq('top', {type: 'artists', from: ahora - PT_ANIOS * 365 * 86400, to: ahora + 86400, limit: 40}),
+    lfq('top', {type: 'artists', from: 0, to: ahora + 86400, limit: 1000})
+  ]);
+  if(!recientes.length) throw new Error('Aún no hay historial suficiente');
+  const conocidos = new Set(siempre.map(a => ptNorm(a.artist)));
+  INDICE.forEach(e => conocidos.add(ptNorm(e.artista)));
+
+  // 1) semillas con su MBID
+  const semillas = [];
+  const maxPlays = recientes[0].plays;
+  const base = recientes.slice(0, 25);
+  for(let i = 0; i < base.length; i++){
+    ptProg('Reconociendo a tus artistas… ' + (i + 1) + '/' + base.length, 5 + i / base.length * 25);
+    const id = await ptMbid(base[i].artist);
+    if(id) semillas.push({mbid: id, nombre: base[i].artist, peso: base[i].plays / maxPlays});
+  }
+  if(!semillas.length) throw new Error('No se pudieron identificar tus artistas en MusicBrainz');
+
+  // 2) artistas parecidos (una sola llamada)
+  ptProg('Buscando artistas parecidos…', 32);
+  const alg = 'session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30';
+  const u = new URL('https://labs.api.listenbrainz.org/similar-artists/json');
+  semillas.forEach(s => u.searchParams.append('artist_mbids', s.mbid));
+  u.searchParams.set('algorithm', alg);
+  let filas = [];
+  try{ filas = await (await fetch(u)).json(); }catch(_){ filas = []; }
+  const porSemilla = {}; semillas.forEach(s => porSemilla[s.mbid] = s);
+  const maxRef = {};
+  filas.forEach(f => { maxRef[f.reference_mbid] = Math.max(maxRef[f.reference_mbid] || 1, f.score); });
+  const agreg = {};
+  filas.forEach(f => {
+    const s = porSemilla[f.reference_mbid]; if(!s) return;
+    if(conocidos.has(ptNorm(f.name))) return;
+    const a = agreg[f.artist_mbid] = agreg[f.artist_mbid] || {mbid: f.artist_mbid, nombre: f.name, score: 0, razones: []};
+    a.score += (f.score / maxRef[f.reference_mbid]) * (0.4 + s.peso);
+    if(a.razones.length < 2 && !a.razones.includes(s.nombre)) a.razones.push(s.nombre);
+  });
+  const parecidos = Object.values(agreg).sort((a, b) => b.score - a.score).slice(0, 25);
+
+  // 3) discos recientes
+  const desde = (new Date().getFullYear() - PT_ANIOS) + '-01-01';
+  const hasta = new Date().getFullYear() + '-12-31';
+  const objetivos = semillas.slice(0, 15).map(s => ({mbid: s.mbid, nombre: s.nombre, tipo: 'tuyo', score: 1 + s.peso, razon: 'Nuevo de un artista que escuchas'}))
+    .concat(parecidos.map(p => ({mbid: p.mbid, nombre: p.nombre, tipo: 'nuevo', score: p.score, razon: 'Porque escuchas a ' + p.razones.join(' y ')})));
+  const items = [];
+  for(let i = 0; i < objetivos.length; i++){
+    const o = objetivos[i];
+    ptProg('Buscando discos recientes… ' + (i + 1) + '/' + objetivos.length, 35 + i / objetivos.length * 63);
+    try{
+      const d = await ptMB('release-group', {
+        query: 'arid:' + o.mbid + ' AND primarytype:album AND firstreleasedate:[' + desde + ' TO ' + hasta + ']', limit: 8});
+      (d['release-groups'] || []).forEach(rg => {
+        if((rg['secondary-types'] || []).length) return;          // sin en vivo, recopilatorios, remixes…
+        if(/(remaster|deluxe|anniversary|expanded|reissue|alternate|collection|edition|sessions?$)/i.test(rg.title)) return;   // reediciones
+        items.push({rg: rg.id, artista: o.nombre, titulo: rg.title, fecha: rg['first-release-date'] || '',
+          tipo: o.tipo, score: o.score, razon: o.razon});
+      });
+    }catch(_){ /* se sigue con el siguiente */ }
+  }
+  const vistos = new Set();
+  const final = items.filter(it => !vistos.has(it.rg) && vistos.add(it.rg))
+    .sort((a, b) => (b.score - a.score) || String(b.fecha).localeCompare(String(a.fecha)));
+  ptGuardar('pt_cache', {t: Date.now(), items: final});
+  return final;
+}
+
+async function initParaTi(forzar){
+  if(ptCalculando) return;
+  const sa = $('pt-anio');
+  if(sa && !sa.options.length){
+    const y = new Date().getFullYear();
+    sa.innerHTML = '<option value="">TODOS LOS AÑOS</option>';
+    for(let a = y; a >= y - PT_ANIOS; a--) sa.innerHTML += '<option value="' + a + '">' + a + '</option>';
+  }
+  if(ptListo && !forzar){ ptPintar(); return; }
+  const cache = ptLeer('pt_cache', null);
+  if(cache && !forzar && Date.now() - cache.t < PT_TTL){
+    ptItems = cache.items; ptListo = true; ptPintar();
+    const dias = Math.round((Date.now() - cache.t) / 86400000);
+    $('pt-estado').textContent = 'Calculado hace ' + (dias || 'menos de 1') + (dias === 1 ? ' día' : ' días');
+    return;
+  }
+  ptCalculando = true;
+  $('pt-lista').innerHTML = '<div class="lf-cargando">Preparando tus recomendaciones… la primera vez tarda 1–2 minutos.</div>';
+  try{
+    ptItems = await ptCalcular();
+    ptListo = true;
+    $('pt-prog').style.display = 'none';
+    $('pt-estado').textContent = 'Calculado ahora';
+    ptPintar();
+  }catch(e){
+    $('pt-prog').style.display = 'none';
+    $('pt-lista').innerHTML = '<div class="lf-vacio">No se pudieron calcular las recomendaciones (' + escLF(e.message || e) + ').</div>';
+  }
+  ptCalculando = false;
+}
+function ptFiltrar(f){
+  ptFiltro = f;
+  document.querySelectorAll('#pt-filtros .chip').forEach(b => b.classList.toggle('activo', b.dataset.f === f));
+  ptPintar();
+}
+function ptPintar(){
+  const desc = new Set(ptLeer('pt_desc', []));
+  const anio = $('pt-anio').value;
+  const lista = ptItems.filter(it => !desc.has(it.rg) &&
+    (ptFiltro === 'todos' || it.tipo === ptFiltro) && (!anio || String(it.fecha).slice(0, 4) === anio));
+  const el = $('pt-lista');
+  if(!lista.length){ el.innerHTML = '<div class="lf-vacio">Nada con ese filtro.</div>'; return; }
+  el.innerHTML = '';
+  lista.slice(0, 120).forEach(it => {
+    const d = document.createElement('div');
+    d.className = 'pt-card';
+    d.innerHTML = '<div class="pt-img"><img loading="lazy" alt="" src="https://coverartarchive.org/release-group/' + it.rg + '/front-250" onerror="this.remove()"></div>' +
+      '<b>' + escLF(it.titulo) + '</b><span>' + escLF(it.artista) + ' · ' + escLF(String(it.fecha).slice(0, 4)) + '</span>' +
+      '<em>' + escLF(it.razon) + '</em>' +
+      '<div class="pt-bt"><button title="Reproducir" onclick="ptReproducir(\'' + it.rg + '\')">▶</button>' +
+      '<button title="No me interesa" onclick="ptDescartar(\'' + it.rg + '\')">✕</button></div>';
+    el.appendChild(d);
+  });
+}
+function ptDescartar(rg){
+  const d = ptLeer('pt_desc', []); if(!d.includes(rg)) d.push(rg);
+  ptGuardar('pt_desc', d); ptPintar();
+}
+async function ptReproducir(rg){
+  const it = ptItems.find(x => x.rg === rg); if(!it) return;
+  avisar('Buscando las pistas de «' + it.titulo + '»…');
+  try{
+    const d = await ptMB('release', {'release-group': rg, inc: 'recordings', status: 'official', limit: 1});
+    const rel = (d.releases || [])[0];
+    const pistas = [];
+    ((rel && rel.media) || []).forEach(m => (m.tracks || []).forEach(t => pistas.push(t.title)));
+    if(!pistas.length){ avisar('⚠ MusicBrainz no tiene las pistas de este disco todavía'); return; }
+    abrirListaLF(it.artista + ' — ' + it.titulo, pistas.map((t, i) => pistaLF(it.artista, t, i + 1)), 0);
+  }catch(e){ avisar('⚠ No se pudo cargar el disco'); }
+}
+function ptActualizar(){
+  try{ localStorage.removeItem('pt_cache'); }catch(_){}
+  ptListo = false; initParaTi(true);
 }
 
 /* ====================== NOVEDADES (últimas descargas de Soulseek) ====================== */
